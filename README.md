@@ -1,4 +1,4 @@
-# Sentia (v0.0.6) — Phase 1 + 2A + 2B
+# Sentia (v0.0.7) — Phase 1 + 2A + 2B + 2C
 
 Mobile AI agent app. Package: `com.sentia.ai.app`. Java + XML, Material 3, min SDK 24.
 
@@ -153,3 +153,28 @@ In a project chat whose project has a workspace, the AI can now look at your fil
 
 Not in 2B: writing files, permission questions, diff (2C), loop guard for repeated identical calls (2D).
 Not verified on a device: everything in 2B.
+
+## Added in 2C (v0.0.7): the AI can change files (with your permission, a diff and Undo)
+
+- **Write tools:** `Write`, `Edit` (old_string must match exactly and be unique, or replace_all), `MultiEdit`
+  (all or nothing), `Delete`, `Move`, `Copy`, `CreateDir`. Plus `Glob` and `Grep` to find files and search inside them.
+- **Dry run first.** Every write tool works out the exact change before anything is written (`Tool.plan`). A change that
+  cannot work is never shown to you; the error goes straight back to the model. What you approve is what is written:
+  if the file changed while you were deciding, the change is refused.
+- **Safety rules:** a file must be read before it is edited or replaced; a file that changed since it was read must be
+  read again; `.git` and Sentia's own folders are protected; binary files are not edited; line ends (CRLF) and BOM are kept;
+  JSON and XML are checked after a change and the model is told if they broke; deleting more than 10 files is flagged
+  and always asks.
+- **Permission sheet:** tool, file, a diff preview, `+/-` numbers. Allow once, Always allow (per project), Deny, or Deny
+  and tell the AI why. The sheet cannot be dismissed without an answer. Stop answers every open question with "no".
+- **Mode chip** (project chats): Ask, Accept edits (edits and new files go through, delete and move still ask), Read only.
+  Settings > AI agent has the same, the saved permissions (removable) and a diff word-highlight switch.
+- **Diff screen:** unified and side by side, line numbers, word-level highlight, unchanged lines folded (tap to open),
+  copy diff, open the file. The diff algorithm (Myers) is our own code, no library.
+- **Undo:** the old file or folder is kept before each change. Undo button on every change card, a **changes chip** with the
+  list of changes in the chat and **Undo all**. If a file was edited after the AI changed it, Undo asks before overwriting.
+  Saved copies are limited to 50 MB per project (oldest are removed). Settings > AI agent > Clear undo data.
+- Database version 6 (migration 5 to 6: one new column `changeJson` on `messages`).
+
+Not in 2C: loop guard for repeated identical calls (2D), plan mode and the task list (Phase 3).
+Not verified on a device: everything in 2C. The file logic, diff, undo and permission logic were tested on a plain JVM.

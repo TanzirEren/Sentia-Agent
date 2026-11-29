@@ -1,11 +1,16 @@
 package com.sentia.ai.app.agent;
 
+import com.sentia.ai.app.change.Change;
+import com.sentia.ai.app.change.ChangeRecord;
 import com.sentia.ai.app.data.db.MessageEntity;
 import com.sentia.ai.app.net.ToolCall;
+import com.sentia.ai.app.permission.Decision;
 import com.sentia.ai.app.tools.Tool;
 import com.sentia.ai.app.tools.ToolContext;
+import com.sentia.ai.app.tools.ToolException;
 import com.sentia.ai.app.tools.ToolRegistry;
 import com.sentia.ai.app.tools.ToolResult;
+import com.sentia.ai.app.workspace.WsException;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -62,13 +67,41 @@ public final class AgentLoop {
                 return ToolResult.error("The arguments are not valid JSON (" + e.getMessage()
                         + "). Send one JSON object with the parameters of " + call.name + ".");
             }
-            if (t.needsPermission(input) && !gate.allow(t, input, call)) {
-                return ToolResult.error("The user did not allow this action.");
+            // a dry run first: a change that cannot work is never shown to the user
+            Change plan = null;
+            if (t.writes()) {
+                try {
+                    plan = t.plan(input, ctx);
+                } catch (ToolException | WsException e) {
+                    return ToolResult.error(e.getMessage());
+                } catch (Exception e) {
+                    String m = e.getMessage();
+                    return ToolResult.error("Tool failed: " + (m == null ? e.getClass().getSimpleName() : m));
+                }
             }
-            ToolResult r = reg.execute(call.name, input, ctx);
+            boolean ask = t.needsPermission(input) && (!t.writes() || plan != null);
+            if (ask) {
+                Decision d = gate.decide(t, input, call, plan);
+                if (!d.allow) {
+                    String text = "The user did not allow this action." + (d.reason.isEmpty() ? "" : " The user said: " + d.reason);
+                    ToolResult denied = ToolResult.error(text);
+                    if (plan != null) denied.change = ChangeRecord.denied(plan, ctx.sessionId(), call.id, d.reason);
+                    return denied;
+                }
+            }
+            ctx.setCallId(call.id);
+            ctx.setApproved(plan);
+            ToolResult r;
+            try {
+                r = reg.execute(call.name, input, ctx);
+            } finally {
+                ctx.setApproved(null);
+            }
             if (r.text.length() > MAX_RESULT_CHARS) {
-                return r.error ? ToolResult.error(ToolResult.cut(r.text, MAX_RESULT_CHARS))
+                ToolResult cut = r.error ? ToolResult.error(ToolResult.cut(r.text, MAX_RESULT_CHARS))
                         : ToolResult.ok(ToolResult.cut(r.text, MAX_RESULT_CHARS), true);
+                cut.change = r.change;
+                return cut;
             }
             return r;
         } catch (RuntimeException | Error e) {
@@ -87,6 +120,7 @@ public final class AgentLoop {
         m.toolName = call.name;
         m.toolError = r.error;
         m.toolMs = millis;
+        if (r.change != null) m.changeJson = new com.google.gson.Gson().toJson(r.change);
         m.createdAt = System.currentTimeMillis();
         m.status = MessageEntity.DONE;
         return m;

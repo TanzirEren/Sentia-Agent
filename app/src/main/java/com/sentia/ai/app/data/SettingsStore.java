@@ -143,6 +143,16 @@ public class SettingsStore {
         p.edit().putInt("agent_rounds", Math.max(AGENT_ROUNDS_MIN, Math.min(AGENT_ROUNDS_MAX, v))).apply();
     }
 
+    /** 0 = ask, 1 = accept edits, 2 = read only. */
+    public int agentMode() {
+        int v = p.getInt("agent_mode", 0);
+        return v < 0 || v > 2 ? 0 : v;
+    }
+    public void setAgentMode(int v) { p.edit().putInt("agent_mode", v < 0 || v > 2 ? 0 : v).apply(); }
+
+    public boolean diffWordHighlight() { return p.getBoolean("diff_words", true); }
+    public void setDiffWordHighlight(boolean v) { p.edit().putBoolean("diff_words", v).apply(); }
+
     public boolean markdown() { return p.getBoolean("markdown", true); }
     public void setMarkdown(boolean v) { p.edit().putBoolean("markdown", v).apply(); }
 

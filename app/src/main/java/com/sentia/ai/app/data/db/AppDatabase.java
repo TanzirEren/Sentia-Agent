@@ -10,7 +10,7 @@ import androidx.room.RoomDatabase;
 import androidx.room.migration.Migration;
 import androidx.sqlite.db.SupportSQLiteDatabase;
 
-@Database(entities = {SessionEntity.class, MessageEntity.class, FolderEntity.class, ProjectFileEntity.class}, version = 5, exportSchema = false)
+@Database(entities = {SessionEntity.class, MessageEntity.class, FolderEntity.class, ProjectFileEntity.class}, version = 6, exportSchema = false)
 public abstract class AppDatabase extends RoomDatabase {
     private static AppDatabase instance;
 
@@ -85,6 +85,14 @@ public abstract class AppDatabase extends RoomDatabase {
         }
     };
 
+    /** 5 to 6: the record of a file change is stored with the tool message. One new column. */
+    static final Migration MIGRATION_5_6 = new Migration(5, 6) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            addColumnIfMissing(db, "messages", "changeJson", "TEXT");
+        }
+    };
+
     private static void addColumnIfMissing(SupportSQLiteDatabase db, String table, String column, String ddl) {
         boolean found = false;
         Cursor c = db.query("PRAGMA table_info(`" + table + "`)");
@@ -105,7 +113,7 @@ public abstract class AppDatabase extends RoomDatabase {
     public static synchronized AppDatabase get(Context c) {
         if (instance == null) {
             instance = Room.databaseBuilder(c.getApplicationContext(), AppDatabase.class, "sentia.db")
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build();
         }

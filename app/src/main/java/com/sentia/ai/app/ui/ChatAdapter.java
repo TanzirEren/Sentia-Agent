@@ -53,6 +53,13 @@ public class ChatAdapter extends ListAdapter<MessageEntity, RecyclerView.ViewHol
         void onRegenerate(MessageEntity m);
 
         void onRetry(MessageEntity m);
+
+        /** A tool card asks to open the diff, to undo, or to open a file. */
+        void onToolDiff(MessageEntity toolMsg);
+
+        void onToolUndo(MessageEntity toolMsg);
+
+        void onOpenPath(String path);
     }
 
     private static final int T_USER = 0, T_AI = 1, T_ERR = 2;
@@ -96,6 +103,23 @@ public class ChatAdapter extends ListAdapter<MessageEntity, RecyclerView.ViewHol
     private final java.util.Map<Long, String> toolSigs = new java.util.HashMap<>();
     private final java.util.Set<String> openedCalls = new java.util.HashSet<>();
     private boolean busy;
+    private java.util.Set<String> waiting = new java.util.HashSet<>();
+    private final ToolCardBinder.Actions toolActions = new ToolCardBinder.Actions() {
+        @Override
+        public void onDiff(MessageEntity toolMsg) {
+            listener.onToolDiff(toolMsg);
+        }
+
+        @Override
+        public void onUndo(MessageEntity toolMsg) {
+            listener.onToolUndo(toolMsg);
+        }
+
+        @Override
+        public void onOpenPath(String path) {
+            listener.onOpenPath(path);
+        }
+    };
     private final Typeface tfLight;
     private final Typeface tfRegular;
 
@@ -160,7 +184,7 @@ public class ChatAdapter extends ListAdapter<MessageEntity, RecyclerView.ViewHol
             StringBuilder sig = new StringBuilder();
             for (com.sentia.ai.app.net.ToolCall c : com.sentia.ai.app.agent.HistoryBuilder.parseCalls(m.toolCallsJson)) {
                 MessageEntity r = toolResults.get(c.id);
-                sig.append(c.id).append(r == null ? "-" : (r.toolError ? "e" : "o")).append(';');
+                sig.append(c.id).append(r == null ? "-" : (r.toolError ? "e" : "o")).append(r == null || r.changeJson == null ? 0 : r.changeJson.hashCode()).append(';');
             }
             sigs.put(m.id, sig.toString());
             String old = toolSigs.get(m.id);
@@ -199,6 +223,14 @@ public class ChatAdapter extends ListAdapter<MessageEntity, RecyclerView.ViewHol
             }
             if (onCommitted != null) onCommitted.run();
         });
+    }
+
+    /** Calls that wait for the user's answer show "waiting". */
+    public void setWaiting(java.util.Set<String> ids) {
+        java.util.Set<String> n = ids == null ? new java.util.HashSet<String>() : ids;
+        if (n.equals(waiting)) return;
+        waiting = n;
+        if (getItemCount() > 0) notifyItemRangeChanged(0, getItemCount(), PAYLOAD_TOOLS);
     }
 
     /** While the agent runs, a call without result shows a spinner; afterwards it shows "not run". */
@@ -349,7 +381,7 @@ public class ChatAdapter extends ListAdapter<MessageEntity, RecyclerView.ViewHol
         }
 
         void bindTools(MessageEntity m) {
-            ToolCardBinder.bind(ctx, toolCards, m, toolResults, busy, openedCalls);
+            ToolCardBinder.bind(ctx, toolCards, m, toolResults, busy, openedCalls, waiting, toolActions);
         }
 
         void bindFooter(MessageEntity m) {

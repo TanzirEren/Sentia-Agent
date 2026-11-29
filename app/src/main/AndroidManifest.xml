@@ -83,6 +83,10 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".ui.DiffActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".ui.ToolTesterActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />

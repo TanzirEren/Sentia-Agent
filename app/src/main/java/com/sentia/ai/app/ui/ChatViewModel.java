@@ -17,7 +17,16 @@ import com.sentia.ai.app.agent.AgentPrompt;
 import com.sentia.ai.app.agent.AgentSession;
 import com.sentia.ai.app.agent.HistoryBuilder;
 import com.sentia.ai.app.agent.PermissionGate;
+import com.sentia.ai.app.change.ChangeRecord;
+import com.sentia.ai.app.change.UndoResult;
 import com.sentia.ai.app.data.KeyRotator;
+import com.sentia.ai.app.data.PermissionStore;
+import com.sentia.ai.app.permission.Decision;
+import com.sentia.ai.app.permission.Mode;
+import com.sentia.ai.app.permission.PermissionRequest;
+import com.sentia.ai.app.permission.PolicyGate;
+import com.sentia.ai.app.permission.Prompter;
+import com.sentia.ai.app.agent.ToolContexts;
 import com.sentia.ai.app.data.ProjectRepo;
 import com.sentia.ai.app.data.ProfileStore;
 import com.sentia.ai.app.data.ProviderStore;
@@ -97,6 +106,29 @@ public class ChatViewModel extends AndroidViewModel {
     private volatile AgentSession agent;
     private boolean toolsPhase;
     private boolean awaitingStream;
+    // questions to the user (Phase 2C): the tool thread waits, the screen shows the first one
+    private final List<PermissionRequest> pending = new ArrayList<>();
+    private final MutableLiveData<PermissionRequest> permissionLive = new MutableLiveData<>();
+    private final MutableLiveData<Set<String>> waitingLive = new MutableLiveData<>(new HashSet<String>());
+    private final MutableLiveData<MessageEntity> undoConflictLive = new MutableLiveData<>();
+    private final Prompter prompter = new Prompter() {
+        @Override
+        public void show(final PermissionRequest r) {
+            main.post(() -> {
+                if (r.isResolved()) return;
+                pending.add(r);
+                publishPending();
+            });
+        }
+
+        @Override
+        public void withdraw(final PermissionRequest r) {
+            main.post(() -> {
+                pending.remove(r);
+                publishPending();
+            });
+        }
+    };
     private long pendingFolderId = 0;
     private long streamFolderId = 0;
     private final MutableLiveData<Long> currentFolderLive = new MutableLiveData<>(0L);
@@ -690,10 +722,45 @@ public class ChatViewModel extends AndroidViewModel {
         }
     }
 
+    public LiveData<PermissionRequest> permissionRequest() {
+        return permissionLive;
+    }
+
+    /** Ids of tool calls that wait for the user. The chat shows them as "waiting". */
+    public LiveData<Set<String>> waitingCalls() {
+        return waitingLive;
+    }
+
+    /** A message whose undo found a newer change. The screen asks whether to undo anyway. */
+    public LiveData<MessageEntity> undoConflict() {
+        return undoConflictLive;
+    }
+
+    private void publishPending() {
+        permissionLive.setValue(pending.isEmpty() ? null : pending.get(0));
+        Set<String> ids = new HashSet<>();
+        for (PermissionRequest r : pending) if (r.call != null && r.call.id != null) ids.add(r.call.id);
+        waitingLive.setValue(ids);
+    }
+
+    /** The user's answer from the permission sheet. */
+    public void answerPermission(PermissionRequest r, Decision d) {
+        r.resolve(d);
+        pending.remove(r);
+        publishPending();
+    }
+
+    private void denyAllPending() {
+        for (PermissionRequest r : new ArrayList<>(pending)) r.resolve(Decision.deny("Cancelled by the user."));
+        pending.clear();
+        publishPending();
+    }
+
     public void stop() {
         if (!Boolean.TRUE.equals(streaming.getValue())) return;
         AgentSession a = agent;
         if (a != null) a.cancelled = true;
+        denyAllPending();
         if (toolsPhase) return; // the tool thread answers the open calls, then ends the run
         if (awaitingStream) {
             // the next round is being prepared: it sees the flag and drops itself
@@ -800,7 +867,7 @@ public class ChatViewModel extends AndroidViewModel {
             };
             ToolContext ctx = null;
             try {
-                ctx = new ToolContext(getApplication(), run.projectId,
+                ctx = ToolContexts.create(getApplication(), run.projectId, sid,
                         WorkspaceManager.fs(getApplication(), run.projectId, false));
             } catch (WsException e) {
                 ctx = null;
@@ -810,7 +877,18 @@ public class ChatViewModel extends AndroidViewModel {
                     sink.onResult(tc, com.sentia.ai.app.tools.ToolResult.error("The project workspace is not available."), 0);
                 }
             } else {
-                AgentLoop.runBatch(run, calls, ctx, reg, PermissionGate.ALLOW_ALL, sink);
+                PolicyGate gate = new PolicyGate(PermissionStore.manager(getApplication()), new PolicyGate.ModeSource() {
+                    @Override
+                    public Mode get() {
+                        return Mode.from(settings.agentMode());
+                    }
+                }, run.projectId, run.projectName, new PolicyGate.Flag() {
+                    @Override
+                    public boolean isSet() {
+                        return run.cancelled;
+                    }
+                }, prompter, calls);
+                AgentLoop.runBatch(run, calls, ctx, reg, gate, sink);
             }
             main.post(() -> afterTools(run, sid));
         });
@@ -855,6 +933,99 @@ public class ChatViewModel extends AndroidViewModel {
                 setList(now);
             });
         });
+    }
+
+    // ------------------------------------------------------------ undo
+
+    /** Undoes one change shown on a tool message. With force it overwrites newer work. */
+    public void undoChange(final MessageEntity toolMsg, final boolean force) {
+        final ChangeRecord rec = parseChange(toolMsg.changeJson);
+        final Long pid = currentFolderLive.getValue();
+        if (rec == null || !rec.canUndo() || pid == null || pid == 0) return;
+        io.execute(() -> {
+            UndoResult res;
+            try {
+                res = ToolContexts.store(getApplication(), pid)
+                        .undo(WorkspaceManager.fs(getApplication(), pid, true), rec, force);
+            } catch (WsException e) {
+                res = UndoResult.ERROR;
+            }
+            final UndoResult fres = res;
+            if (res == UndoResult.OK) {
+                com.sentia.ai.app.change.ReadTracker.forProject(pid).forget(rec.path);
+                if (rec.path2 != null && !rec.path2.isEmpty()) com.sentia.ai.app.change.ReadTracker.forProject(pid).forget(rec.path2);
+                final MessageEntity upd = toolMsg.copy();
+                upd.changeJson = gson.toJson(rec);
+                db.messageDao().update(upd);
+                main.post(() -> {
+                    replaceMessage(upd);
+                    toast.setValue(getApplication().getString(com.sentia.ai.app.R.string.undo_done));
+                });
+            } else {
+                main.post(() -> {
+                    if (fres == UndoResult.CONFLICT) undoConflictLive.setValue(toolMsg);
+                    else if (fres == UndoResult.NOT_UNDOABLE) toast.setValue(getApplication().getString(com.sentia.ai.app.R.string.undo_gone));
+                    else toast.setValue(getApplication().getString(com.sentia.ai.app.R.string.undo_failed));
+                });
+            }
+        });
+    }
+
+    /** Undoes many changes, newest first. Changes that were edited since are skipped and counted. */
+    public void undoAll(final List<MessageEntity> toolMsgs) {
+        final Long pid = currentFolderLive.getValue();
+        if (pid == null || pid == 0 || toolMsgs.isEmpty()) return;
+        final List<MessageEntity> order = new ArrayList<>(toolMsgs);
+        java.util.Collections.reverse(order);
+        io.execute(() -> {
+            int ok = 0, skipped = 0;
+            for (MessageEntity m : order) {
+                final ChangeRecord rec = parseChange(m.changeJson);
+                if (rec == null || !rec.canUndo()) continue;
+                UndoResult res;
+                try {
+                    res = ToolContexts.store(getApplication(), pid)
+                            .undo(WorkspaceManager.fs(getApplication(), pid, true), rec, false);
+                } catch (WsException e) {
+                    res = UndoResult.ERROR;
+                }
+                if (res == UndoResult.OK) {
+                    ok++;
+                    com.sentia.ai.app.change.ReadTracker.forProject(pid).forget(rec.path);
+                    final MessageEntity upd = m.copy();
+                    upd.changeJson = gson.toJson(rec);
+                    db.messageDao().update(upd);
+                    main.post(() -> replaceMessage(upd));
+                } else {
+                    skipped++;
+                }
+            }
+            final int fOk = ok, fSkipped = skipped;
+            main.post(() -> toast.setValue(fSkipped == 0
+                    ? getApplication().getString(com.sentia.ai.app.R.string.undo_all_done, fOk)
+                    : getApplication().getString(com.sentia.ai.app.R.string.undo_all_partial, fOk, fSkipped)));
+        });
+    }
+
+    private ChangeRecord parseChange(String json) {
+        if (json == null || json.isEmpty()) return null;
+        try {
+            return gson.fromJson(json, ChangeRecord.class);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Puts a changed message into the list (same id). */
+    private void replaceMessage(MessageEntity upd) {
+        List<MessageEntity> l = new ArrayList<>(cur());
+        for (int i = 0; i < l.size(); i++) {
+            if (l.get(i).id == upd.id) {
+                l.set(i, upd);
+                setList(l);
+                return;
+            }
+        }
     }
 
     @Override

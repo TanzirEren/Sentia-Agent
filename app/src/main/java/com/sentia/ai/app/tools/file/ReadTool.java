@@ -79,6 +79,7 @@ public class ReadTool implements Tool {
             }
             throw e;
         }
+        ctx.reads().mark(WorkspaceFs.normalize(path), st.modified, st.size);
         if (s.total == 0) return ToolResult.ok("(empty file)");
         if (offset > s.total) {
             return ToolResult.error("offset " + offset + " is past the end. The file has " + s.total + " lines.");

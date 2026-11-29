@@ -76,6 +76,12 @@ public class MainActivity extends AppCompatActivity {
     private android.widget.FrameLayout explorerDrawer;
     private android.view.View btnFiles;
     private long explorerProject;
+    // agent bar (Phase 2C)
+    private View agentBar;
+    private TextView chipMode, chipChanges;
+    private android.app.Dialog permissionDialog;
+    private long shownRequestId = -1;
+    private List<ChangeJson.Entry> appliedChanges = new ArrayList<>();
     private RecyclerView rvMessages, rvSessions, rvAtt;
     private EditText etInput, etSearch;
     private TextView tvTitle, tvModel, tvHint;
@@ -123,6 +129,7 @@ public class MainActivity extends AppCompatActivity {
         registerLaunchers();
         registerExportLaunchers();
         setupExplorer();
+        setupAgentBar();
         setupMessages();
         setupDrawer();
         setupInput();
@@ -257,6 +264,21 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onRetry(MessageEntity m) {
                 vm.regenerate(m);
+            }
+
+            @Override
+            public void onToolDiff(MessageEntity toolMsg) {
+                openDiff(toolMsg);
+            }
+
+            @Override
+            public void onToolUndo(MessageEntity toolMsg) {
+                vm.undoChange(toolMsg, false);
+            }
+
+            @Override
+            public void onOpenPath(String path) {
+                openEditor(path);
             }
         });
         rvMessages.setAdapter(chatAdapter);
@@ -398,9 +420,15 @@ public class MainActivity extends AppCompatActivity {
             chatAdapter.submit(list, () -> {
                 if (autoScroll && (settings.autoScrollStream() || !isStreaming)) scrollToEnd();
             });
+            updateChangesChip(list);
             boolean empty = list.isEmpty();
             emptyState.setVisibility(empty ? View.VISIBLE : View.GONE);
             rvMessages.setVisibility(empty ? View.INVISIBLE : View.VISIBLE);
+        });
+        vm.permissionRequest().observe(this, r -> showPermission(r));
+        vm.waitingCalls().observe(this, ids -> chatAdapter.setWaiting(ids));
+        vm.undoConflict().observe(this, m -> {
+            if (m != null) askUndoAnyway(m);
         });
         vm.streaming().observe(this, s -> {
             isStreaming = Boolean.TRUE.equals(s);
@@ -726,6 +754,145 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    // ------------------------------------------------------------ agent bar, permission sheet, changes
+
+    private void setupAgentBar() {
+        agentBar = findViewById(R.id.agentBar);
+        chipMode = findViewById(R.id.chipMode);
+        chipChanges = findViewById(R.id.chipChanges);
+        chipMode.setOnClickListener(v -> showModeSheet());
+        chipChanges.setOnClickListener(v -> {
+            if (appliedChanges.isEmpty()) return;
+            ChangesSheet.show(this, appliedChanges, new ChangesSheet.Listener() {
+                @Override
+                public void onDiff(MessageEntity toolMsg) {
+                    openDiff(toolMsg);
+                }
+
+                @Override
+                public void onUndo(MessageEntity toolMsg) {
+                    vm.undoChange(toolMsg, false);
+                }
+
+                @Override
+                public void onUndoAll(List<MessageEntity> toolMsgs) {
+                    vm.undoAll(toolMsgs);
+                }
+            });
+        });
+        updateModeChip();
+    }
+
+    private void updateModeChip() {
+        if (chipMode == null) return;
+        int[] labels = {R.string.mode_ask, R.string.mode_accept, R.string.mode_readonly};
+        chipMode.setText(labels[settings.agentMode()]);
+    }
+
+    private void showModeSheet() {
+        int[] labels = {R.string.mode_ask, R.string.mode_accept, R.string.mode_readonly};
+        int[] subs = {R.string.mode_ask_sub, R.string.mode_accept_sub, R.string.mode_readonly_sub};
+        List<ActionSheet.Row> rows = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            final int mode = i;
+            String label = (settings.agentMode() == i ? "\u2713  " : "     ") + getString(labels[i]) + "  \u00b7  " + getString(subs[i]);
+            rows.add(new ActionSheet.Row(i == 2 ? R.drawable.ic_lock : R.drawable.ic_shield, label, () -> {
+                settings.setAgentMode(mode);
+                updateModeChip();
+            }));
+        }
+        ActionSheet.show(this, getString(R.string.mode_title), rows);
+    }
+
+    private void updateChangesChip(List<MessageEntity> list) {
+        if (chipChanges == null) return;
+        appliedChanges = ChangeJson.applied(list);
+        if (appliedChanges.isEmpty()) {
+            chipChanges.setVisibility(View.GONE);
+        } else {
+            chipChanges.setText(ChangesSheet.chipText(this, appliedChanges));
+            chipChanges.setVisibility(View.VISIBLE);
+        }
+    }
+
+    /** Shows the permission question for the first waiting request, and closes it when there is none. */
+    private void showPermission(final com.sentia.ai.app.permission.PermissionRequest r) {
+        if (r == null) {
+            if (permissionDialog != null) {
+                try {
+                    permissionDialog.dismiss();
+                } catch (RuntimeException e) {
+                    // already gone
+                }
+            }
+            permissionDialog = null;
+            shownRequestId = -1;
+            return;
+        }
+        if (r.id == shownRequestId && permissionDialog != null && permissionDialog.isShowing()) return;
+        shownRequestId = r.id;
+        Long pid = vm.currentFolder().getValue();
+        permissionDialog = PermissionSheet.show(this, r, pid == null ? 0 : pid, new PermissionSheet.Listener() {
+            @Override
+            public void onDecision(com.sentia.ai.app.permission.PermissionRequest request, com.sentia.ai.app.permission.Decision decision) {
+                shownRequestId = -1;
+                permissionDialog = null;
+                vm.answerPermission(request, decision);
+            }
+        });
+    }
+
+    private void askUndoAnyway(final MessageEntity m) {
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.undo_conflict_title)
+                .setMessage(R.string.undo_conflict_msg)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.undo_anyway, (d, w) -> vm.undoChange(m, true))
+                .show();
+    }
+
+    private void openDiff(MessageEntity toolMsg) {
+        com.sentia.ai.app.change.ChangeRecord rec = ChangeJson.parse(toolMsg.changeJson);
+        Long pid = vm.currentFolder().getValue();
+        if (rec == null || !rec.diff || pid == null || pid == 0) return;
+        Intent i = new Intent(this, DiffActivity.class);
+        i.putExtra(DiffActivity.EXTRA_CHANGE, rec.id);
+        i.putExtra(DiffActivity.EXTRA_PROJECT, (long) pid);
+        startActivity(i);
+    }
+
+    private void openEditor(String path) {
+        Long pid = vm.currentFolder().getValue();
+        if (pid == null || pid == 0 || path == null || path.isEmpty()) return;
+        Intent i = new Intent(this, EditorActivity.class);
+        i.putExtra(EditorActivity.EXTRA_PROJECT, (long) pid);
+        i.putExtra(EditorActivity.EXTRA_PATH, path);
+        startActivity(i);
+    }
+
+    @Override
+    protected void onStop() {
+        // a bottom sheet must not leak when the screen is rebuilt; the question comes back from the ViewModel
+        if (permissionDialog != null) {
+            try {
+                permissionDialog.dismiss();
+            } catch (RuntimeException e) {
+                // already gone
+            }
+            permissionDialog = null;
+            shownRequestId = -1;
+        }
+        super.onStop();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        com.sentia.ai.app.permission.PermissionRequest r = vm.permissionRequest().getValue();
+        if (r != null) showPermission(r);
+        updateModeChip();
+    }
+
     private void ensureExplorer(FolderEntity f) {
         if (explorer == null) {
             explorer = new ExplorerController(this, explorerDrawer, f.id, f.name, wsActions,
@@ -751,6 +918,8 @@ public class MainActivity extends AppCompatActivity {
         FolderEntity f = currentFolderEntity();
         boolean show = f != null && f.workspaceLinked;
         btnFiles.setVisibility(show ? View.VISIBLE : View.GONE);
+        agentBar.setVisibility(show ? View.VISIBLE : View.GONE);
+        updateModeChip();
         drawer.setDrawerLockMode(show ? DrawerLayout.LOCK_MODE_UNLOCKED : DrawerLayout.LOCK_MODE_LOCKED_CLOSED,
                 GravityCompat.END);
         int margin = Math.round((show ? 100 : 64) * getResources().getDisplayMetrics().density);

@@ -21,4 +21,13 @@
     <color name="code_tag">#E58AC0</color>
     <color name="code_key">#8DBBF0</color>
     <color name="link">#8DBBF0</color>
+
+    <!-- Diff -->
+    <color name="diff_add_bg">#1F2E22</color>
+    <color name="diff_del_bg">#35211E</color>
+    <color name="diff_add_word">#2F4A35</color>
+    <color name="diff_del_word">#5A322C</color>
+    <color name="diff_fold_bg">#24221F</color>
+    <color name="diff_add_text">#8FD3A4</color>
+    <color name="diff_del_text">#F0A090</color>
 </resources>

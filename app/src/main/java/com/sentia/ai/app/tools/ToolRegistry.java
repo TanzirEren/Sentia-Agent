@@ -1,7 +1,16 @@
 package com.sentia.ai.app.tools;
 
 import com.sentia.ai.app.net.ToolSpec;
+import com.sentia.ai.app.tools.file.CopyTool;
+import com.sentia.ai.app.tools.file.CreateDirTool;
+import com.sentia.ai.app.tools.file.DeleteTool;
+import com.sentia.ai.app.tools.file.EditTool;
 import com.sentia.ai.app.tools.file.ListDirTool;
+import com.sentia.ai.app.tools.file.MoveTool;
+import com.sentia.ai.app.tools.file.MultiEditTool;
+import com.sentia.ai.app.tools.file.WriteTool;
+import com.sentia.ai.app.tools.search.GlobTool;
+import com.sentia.ai.app.tools.search.GrepTool;
 import com.sentia.ai.app.tools.file.ReadTool;
 import com.sentia.ai.app.workspace.WsException;
 
@@ -23,6 +32,15 @@ public final class ToolRegistry {
             instance = new ToolRegistry();
             instance.register(new ReadTool());
             instance.register(new ListDirTool());
+            instance.register(new GlobTool());
+            instance.register(new GrepTool());
+            instance.register(new EditTool());
+            instance.register(new MultiEditTool());
+            instance.register(new WriteTool());
+            instance.register(new DeleteTool());
+            instance.register(new MoveTool());
+            instance.register(new CopyTool());
+            instance.register(new CreateDirTool());
         }
         return instance;
     }
@@ -74,6 +92,8 @@ public final class ToolRegistry {
         try {
             ToolResult r = t.execute(input == null ? new JSONObject() : input, ctx);
             return r == null ? ToolResult.error("Tool returned nothing") : r;
+        } catch (ToolException e) {
+            return ToolResult.error(e.getMessage());
         } catch (WsException e) {
             return ToolResult.error(e.getMessage());
         } catch (Exception e) {

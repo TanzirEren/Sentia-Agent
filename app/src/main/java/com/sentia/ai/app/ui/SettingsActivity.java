@@ -194,6 +194,15 @@ public class SettingsActivity extends AppCompatActivity {
         // ---- Agent (Phase 2B)
         header(R.string.sec_agent);
         toggle(R.string.set_agent_on, R.string.set_agent_on_sub, settings.agentEnabled(), (b, c) -> settings.setAgentEnabled(c));
+        final String[] modeLabels = {getString(R.string.mode_ask), getString(R.string.mode_accept), getString(R.string.mode_readonly)};
+        final View modeRow = row(getString(R.string.set_agent_mode), getString(R.string.set_agent_mode_sub), modeLabels[settings.agentMode()], true, null);
+        modeRow.setOnClickListener(v -> choose(R.string.set_agent_mode, modeLabels, settings.agentMode(), i -> {
+            settings.setAgentMode(i);
+            setValue(modeRow, modeLabels[i]);
+        }));
+        row(getString(R.string.set_perm_rules), getString(R.string.set_perm_rules_sub), null, true, v -> showRules());
+        toggle(R.string.set_diff_words, R.string.set_diff_words_sub, settings.diffWordHighlight(), (b, c) -> settings.setDiffWordHighlight(c));
+        row(getString(R.string.set_undo_clear), getString(R.string.set_undo_clear_sub), null, true, v -> confirmClearUndo());
         slider(getString(R.string.set_agent_rounds), SettingsStore.AGENT_ROUNDS_MIN, SettingsStore.AGENT_ROUNDS_MAX, 1f,
                 settings.agentMaxRounds(), false,
                 v -> String.format(java.util.Locale.US, "%.0f", v), (v, fromUser) -> {
@@ -498,5 +507,48 @@ public class SettingsActivity extends AppCompatActivity {
             if (Math.abs(values[i] - target) < Math.abs(values[best] - target)) best = i;
         }
         return best;
+    }
+
+    /** The "always allow" rules, with a way to remove each one. */
+    private void showRules() {
+        final com.sentia.ai.app.permission.PermissionManager pm = com.sentia.ai.app.data.PermissionStore.manager(this);
+        final java.util.List<com.sentia.ai.app.permission.Rule> rules = pm.rules();
+        if (rules.isEmpty()) {
+            android.widget.Toast.makeText(this, R.string.set_perm_none, android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        java.util.List<ActionSheet.Row> rows = new java.util.ArrayList<>();
+        for (final com.sentia.ai.app.permission.Rule r : rules) {
+            String name = r.projectName == null || r.projectName.isEmpty() ? String.valueOf(r.projectId) : r.projectName;
+            rows.add(new ActionSheet.Row(R.drawable.ic_trash, name + "  \u00b7  " + r.tool + "   (" + getString(R.string.set_perm_tap_remove) + ")", () -> {
+                pm.remove(r.projectId, r.tool);
+                android.widget.Toast.makeText(this, R.string.set_perm_removed, android.widget.Toast.LENGTH_SHORT).show();
+            }));
+        }
+        rows.add(new ActionSheet.Row(R.drawable.ic_close, getString(R.string.set_perm_clear_all), () -> {
+            pm.clearAll();
+            android.widget.Toast.makeText(this, R.string.set_perm_removed, android.widget.Toast.LENGTH_SHORT).show();
+        }));
+        ActionSheet.show(this, getString(R.string.set_perm_rules), rows);
+    }
+
+    /** Deletes the saved copies that make Undo possible, for all projects. */
+    private void confirmClearUndo() {
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.set_undo_clear)
+                .setMessage(R.string.set_undo_clear_msg)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.delete, (d, w) -> {
+                    com.sentia.ai.app.workspace.WorkspaceManager.run(() -> {
+                        java.io.File root = com.sentia.ai.app.agent.ToolContexts.checkpointRoot(this);
+                        java.io.File[] projects = root.listFiles();
+                        if (projects != null) {
+                            for (java.io.File p : projects) new com.sentia.ai.app.change.CheckpointStore(p).deleteAll();
+                        }
+                        com.sentia.ai.app.workspace.WorkspaceManager.post(() ->
+                                android.widget.Toast.makeText(this, R.string.set_undo_cleared, android.widget.Toast.LENGTH_SHORT).show());
+                    });
+                })
+                .show();
     }
 }

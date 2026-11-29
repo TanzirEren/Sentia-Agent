@@ -163,7 +163,7 @@ public class ToolTesterActivity extends AppCompatActivity {
             String text;
             try {
                 long t0 = SystemClock.elapsedRealtime();
-                ToolContext ctx = new ToolContext(this, id, WorkspaceManager.fs(this, id, false));
+                ToolContext ctx = com.sentia.ai.app.agent.ToolContexts.create(this, id, 0, WorkspaceManager.fs(this, id, false));
                 ToolResult r = ToolRegistry.get().execute(name, input, ctx);
                 long ms = SystemClock.elapsedRealtime() - t0;
                 text = (r.error ? "ERROR" : "OK") + " - " + ms + " ms" + (r.truncated ? " - truncated" : "")

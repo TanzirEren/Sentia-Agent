@@ -38,6 +38,8 @@ public class MessageEntity {
     public boolean toolError;
     /** Tool messages: how long the tool ran, in milliseconds. */
     public long toolMs;
+    /** Tool messages of write tools: JSON of the ChangeRecord (what changed, status applied, denied or undone). */
+    public String changeJson;
 
     public MessageEntity copy() {
         MessageEntity m = new MessageEntity();
@@ -56,6 +58,7 @@ public class MessageEntity {
         m.toolName = toolName;
         m.toolError = toolError;
         m.toolMs = toolMs;
+        m.changeJson = changeJson;
         return m;
     }
 }

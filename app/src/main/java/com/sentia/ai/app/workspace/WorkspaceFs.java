@@ -427,6 +427,49 @@ public final class WorkspaceFs {
         return total;
     }
 
+    /** Reads a whole file as bytes, exactly as stored. */
+    public byte[] readBytes(String rel, long maxBytes) throws WsException {
+        File f = resolve(rel);
+        if (!f.exists()) throw new WsException(WsException.NOT_FOUND, "File not found: " + rel);
+        if (!f.isFile()) throw new WsException(WsException.NOT_FILE, "Not a file: " + rel);
+        if (f.length() > maxBytes) throw new WsException(WsException.TOO_LARGE, "File is too large: " + rel);
+        return readAll(f, (int) f.length());
+    }
+
+    /** Writes bytes exactly as given (atomic). Used to restore a file for Undo. */
+    public void writeBytes(String rel, byte[] data) throws WsException {
+        writeStream(rel, new java.io.ByteArrayInputStream(data), Math.max(1L, data.length));
+    }
+
+    /** Numbers about a folder, hidden folders included. Symbolic links are not followed. */
+    public static final class TreeInfo {
+        public int files;
+        public int dirs;
+        public long bytes;
+    }
+
+    public TreeInfo treeInfo(String rel) throws WsException {
+        File f = resolve(rel);
+        TreeInfo t = new TreeInfo();
+        if (!f.exists()) return t;
+        countTree(f, t, 0);
+        return t;
+    }
+
+    private void countTree(File f, TreeInfo t, int depth) {
+        if (depth > MAX_DEPTH + 5 || t.files > 200000) return;
+        if (f.isDirectory()) {
+            t.dirs++;
+            File[] kids = f.listFiles();
+            if (kids != null) {
+                for (File k : kids) if (!isSymlink(k)) countTree(k, t, depth + 1);
+            }
+        } else {
+            t.files++;
+            t.bytes += f.length();
+        }
+    }
+
     public void createFile(String rel) throws WsException {
         String n = normalize(rel);
         if (n.isEmpty()) throw new WsException(WsException.ROOT, "Cannot create the workspace root");
